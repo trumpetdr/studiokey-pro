@@ -1,0 +1,23 @@
+StudioKey Pro — Broadcast Auto Chroma Key + Camera Controller (macOS M1/M2/M3/M4)
+=================================================================================
+
+INSTALL (30 seconds):
+1. Double-click "Install StudioKey Pro.pkg"
+   (If macOS says unidentified developer, right-click it -> Open -> Open.)
+2. Restart OBS Studio.
+3. Right-click your Logitech webcam source -> Filters.
+   (Tip: Click the eye icon next to your old Chroma Key filter to hide it without
+   deleting it, so you can always switch back instantly!)
+4. Click '+' -> "StudioKey Pro (Broadcast Auto Chroma Key)".
+5. Click "AUTO (Lock Camera Hardware + Perfect Key)" — done!
+
+OPTIONAL UPGRADES (in the same panel):
+- Step out of frame for 1 second and click "Capture Clean Plate" to erase every
+  wrinkle, shadow, and hotspot permanently.
+- Pick your background under "Real-Time Background Light Wrap" so background light
+  wraps naturally around your hair and shoulders.
+- When done streaming, click "Unlock Camera (Restore Auto for Zoom / Calls)".
+
+ROLLBACK / UNINSTALL ANYTIME:
+- Double-click "Uninstall StudioKey Pro.command" to completely remove the plugin.
+- Your original OBS filters and settings are never modified.
