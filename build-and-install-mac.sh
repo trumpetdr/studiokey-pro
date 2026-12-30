@@ -32,7 +32,7 @@ echo "Detected OBS Studio : v$OBS_VER"
 BUILD_TMP="$(mktemp -d /tmp/studiokey-build.XXXXXX)"
 trap 'rm -rf "$BUILD_TMP"' EXIT
 
-echo "[1/4] Fetching libobs headers (tiny sparse checkout)..."
+echo "[1/4] Fetching libobs + simde headers (tiny sparse checkout)..."
 OBS_TAG="$OBS_VER"
 git clone --depth 1 --filter=blob:none --sparse --branch "$OBS_TAG" \
     https://github.com/obsproject/obs-studio.git "$BUILD_TMP/obs-src" >/dev/null 2>&1 || \
@@ -42,6 +42,14 @@ git clone --depth 1 --filter=blob:none --sparse \
 (
     cd "$BUILD_TMP/obs-src"
     git sparse-checkout set libobs >/dev/null 2>&1
+)
+
+# Apple Silicon (arm64) libobs headers require header-only SIMDe (<simde/x86/sse2.h>)
+git clone --depth 1 --filter=blob:none --sparse \
+    https://github.com/simd-everywhere/simde.git "$BUILD_TMP/simde-src" >/dev/null 2>&1
+(
+    cd "$BUILD_TMP/simde-src"
+    git sparse-checkout set simde >/dev/null 2>&1
 )
 
 # Generate minimal obsconfig.h required by libobs headers
@@ -67,6 +75,7 @@ mkdir -p "$BUILD_TMP/studiokey-pro.plugin/Contents/Resources/locale"
 clang -arch "$ARCH" -O3 -std=c11 -bundle \
     -mmacosx-version-min=11.0 \
     -I"$BUILD_TMP/obs-src/libobs" \
+    -I"$BUILD_TMP/simde-src" \
     -I"$SCRIPT_DIR/src" \
     "$SCRIPT_DIR/src/plugin-main.c" \
     "$SCRIPT_DIR/src/studiokey-filter.c" \
