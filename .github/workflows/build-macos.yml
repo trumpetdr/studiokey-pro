@@ -1,0 +1,104 @@
+name: Build & Release StudioKey Pro (macOS Apple Silicon)
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install OBS Studio macOS arm64 for real libobs linking
+        run: |
+          brew install --cask obs
+          ls -la /Applications/OBS.app/Contents/Frameworks/libobs.framework/Versions/A/libobs
+
+      - name: Compile, Verify & Package studiokey-pro.plugin
+        run: |
+          chmod +x build-and-install-mac.sh Uninstall-StudioKey-Pro.command
+          ./build-and-install-mac.sh
+
+          BIN="$HOME/Library/Application Support/obs-studio/plugins/studiokey-pro.plugin/Contents/MacOS/studiokey-pro"
+          echo "=== Verifying Mach-O architecture ==="
+          file "$BIN"
+          echo "=== Verifying linked frameworks ==="
+          otool -L "$BIN"
+          echo "=== Verifying OBS module symbols ==="
+          nm -gU "$BIN" | grep -E "obs_module_load|obs_module_unload|obs_module_ver"
+
+          mkdir -p dist/pkgroot/Library/Application\ Support/obs-studio/plugins
+          cp -R "$HOME/Library/Application Support/obs-studio/plugins/studiokey-pro.plugin" \
+                "dist/pkgroot/Library/Application Support/obs-studio/plugins/"
+
+          pkgbuild \
+            --root dist/pkgroot \
+            --identifier com.studiokey.pro.obs \
+            --version 1.0.0 \
+            --install-location / \
+            "dist/Install StudioKey Pro.pkg"
+
+          mkdir -p dist/bundle
+          cp "dist/Install StudioKey Pro.pkg" dist/bundle/
+          cp Uninstall-StudioKey-Pro.command dist/bundle/"Uninstall StudioKey Pro.command"
+          chmod +x dist/bundle/"Uninstall StudioKey Pro.command"
+
+          cat > dist/bundle/"Quick Start.txt" <<'EOF'
+StudioKey Pro — Broadcast Auto Chroma Key + Camera Controller (macOS M1/M2/M3/M4)
+=================================================================================
+
+INSTALL (30 seconds):
+1. Double-click "Install StudioKey Pro.pkg" (if macOS says unidentified developer,
+   right-click it -> Open -> Open).
+2. Restart OBS Studio.
+3. Right-click your Logitech webcam source -> Filters.
+   (Tip: Click the eye icon next to your old Chroma Key filter to hide it without
+   deleting it, so you can always switch back instantly!)
+4. Click '+' -> "StudioKey Pro (Broadcast Auto Chroma Key)".
+5. Click "AUTO (Lock Camera Hardware + Perfect Key)" — done!
+
+OPTIONAL UPGRADES (in the same panel):
+- Step out of frame for 1 second and click "Capture Clean Plate" to erase every
+  wrinkle, shadow, and hotspot permanently.
+- Pick your background under "Real-Time Background Light Wrap" so background light
+  wraps naturally around your hair and shoulders.
+- When done streaming, click "Unlock Camera (Restore Auto for Zoom / Calls)".
+
+ROLLBACK / UNINSTALL ANYTIME:
+- Double-click "Uninstall StudioKey Pro.command" to completely remove the plugin.
+- Your original OBS filters and settings are never modified.
+EOF
+
+          (cd dist/bundle && zip -r "../StudioKey-Pro-macOS-AppleSilicon.zip" .)
+
+      - name: Upload macOS Release Bundle Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: StudioKey-Pro-macOS-AppleSilicon
+          path: dist/StudioKey-Pro-macOS-AppleSilicon.zip
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/StudioKey-Pro-macOS-AppleSilicon.zip
+            dist/Install StudioKey Pro.pkg
+          name: StudioKey Pro ${{ github.ref_name }} (macOS Apple Silicon)
+          body: |
+            ## StudioKey Pro for OBS Studio (macOS Apple Silicon M1/M2/M3/M4)
+
+            **Download `StudioKey-Pro-macOS-AppleSilicon.zip` below.**
+
+            Inside you'll find:
+            - **`Install StudioKey Pro.pkg`** — Double-click installer
+            - **`Uninstall StudioKey Pro.command`** — Double-click to remove completely at any time
+            - **`Quick Start.txt`** — 30-second setup guide
+
+            Your existing OBS filters are never touched (just hide your old Chroma Key filter with the eye icon while testing).

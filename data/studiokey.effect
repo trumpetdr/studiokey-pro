@@ -1,0 +1,296 @@
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform texture2d clean_plate;
+uniform texture2d bg_image;
+
+uniform float2 texel_size;
+uniform float3 screen_color;
+
+/* 2D Quadratic Virtual Clean Plate: c0 + c1*u + c2*v + c3*u^2 + c4*u*v + c5*v^2 */
+uniform float4 poly_r0;
+uniform float2 poly_r1;
+uniform float4 poly_g0;
+uniform float2 poly_g1;
+uniform float4 poly_b0;
+uniform float2 poly_b1;
+
+/* x: has_clean_plate, y: use_poly_model, z: use_light_wrap */
+uniform float4 flags;
+/* x: screen_balance, y: clip_black, z: clip_white, w: edge_gamma */
+uniform float4 matte_params;
+/* x: core_choke, y: core_softness */
+uniform float4 core_params;
+/* x: chroma_smooth, y: edge_defringe, z: alpha_feather */
+uniform float4 webcam_params;
+/* x: despill_strength, y: despill_balance, z: despill_luma_restore */
+uniform float4 despill_params;
+/* x: light_wrap_strength, y: light_wrap_radius */
+uniform float4 wrap_params;
+uniform int view_mode;
+
+sampler_state textureSampler {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData v_out;
+	v_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	v_out.uv  = v_in.uv;
+	return v_out;
+}
+
+float3 rgb_to_ycbcr(float3 c)
+{
+	float y  =  0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+	float cb = (c.b - y) * 0.5389;
+	float cr = (c.r - y) * 0.6350;
+	return float3(y, cb, cr);
+}
+
+float3 ycbcr_to_rgb(float3 ycc)
+{
+	float r = ycc.x + 1.5748 * ycc.z;
+	float b = ycc.x + 1.8556 * ycc.y;
+	float g = (ycc.x - 0.2126 * r - 0.0722 * b) / 0.7152;
+	return saturate(float3(r, g, b));
+}
+
+/*
+ * Stage 1: Luma-Guided Bilateral Chroma Reconstruction
+ * Compensates for Logitech Brio 100 / webcam MJPEG 4:2:0/4:2:2 chroma blocks
+ * by smoothing Cb/Cr only across pixels that share the same crisp luma edge.
+ */
+float3 sample_reconstructed_rgb(float2 uv, float strength)
+{
+	float3 center = image.Sample(textureSampler, uv).rgb;
+	if (strength <= 0.001)
+		return center;
+
+	float3 ycc_c = rgb_to_ycbcr(center);
+	float2 acc_cc = ycc_c.yz;
+	float acc_w = 1.0;
+
+	float3 n0 = image.Sample(textureSampler, uv + float2( texel_size.x, 0.0)).rgb;
+	float3 ycc0 = rgb_to_ycbcr(n0);
+	float w0 = exp(-abs(ycc_c.x - ycc0.x) * 22.0) * strength;
+	acc_cc += ycc0.yz * w0;
+	acc_w += w0;
+
+	float3 n1 = image.Sample(textureSampler, uv + float2(-texel_size.x, 0.0)).rgb;
+	float3 ycc1 = rgb_to_ycbcr(n1);
+	float w1 = exp(-abs(ycc_c.x - ycc1.x) * 22.0) * strength;
+	acc_cc += ycc1.yz * w1;
+	acc_w += w1;
+
+	float3 n2 = image.Sample(textureSampler, uv + float2(0.0,  texel_size.y)).rgb;
+	float3 ycc2 = rgb_to_ycbcr(n2);
+	float w2 = exp(-abs(ycc_c.x - ycc2.x) * 22.0) * strength;
+	acc_cc += ycc2.yz * w2;
+	acc_w += w2;
+
+	float3 n3 = image.Sample(textureSampler, uv + float2(0.0, -texel_size.y)).rgb;
+	float3 ycc3 = rgb_to_ycbcr(n3);
+	float w3 = exp(-abs(ycc_c.x - ycc3.x) * 22.0) * strength;
+	acc_cc += ycc3.yz * w3;
+	acc_w += w3;
+
+	float3 recon = ycbcr_to_rgb(float3(ycc_c.x, acc_cc / acc_w));
+	return lerp(center, recon, strength);
+}
+
+/*
+ * Stage 2: Per-Pixel Screen Reference (IBK Clean Plate or 2D Quadratic Model)
+ */
+float3 get_screen_reference(float2 uv)
+{
+	if (flags.x > 0.5) {
+		return clean_plate.Sample(textureSampler, uv).rgb;
+	}
+	if (flags.y > 0.5) {
+		float u = uv.x - 0.5;
+		float v = uv.y - 0.5;
+		float4 b0 = float4(1.0, u, v, u * u);
+		float2 b1 = float2(u * v, v * v);
+		float r = dot(poly_r0, b0) + dot(poly_r1, b1);
+		float g = dot(poly_g0, b0) + dot(poly_g1, b1);
+		float b = dot(poly_b0, b0) + dot(poly_b1, b1);
+		return saturate(float3(r, g, b));
+	}
+	return screen_color;
+}
+
+/*
+ * Stage 3: Normalized IBK / Ultimatte Color-Difference Matte
+ */
+float compute_raw_fg(float3 rgb, float3 scr, float balance)
+{
+	float rb_px  = lerp(rgb.b, rgb.r, balance);
+	float rb_scr = lerp(scr.b, scr.r, balance);
+
+	float px_excess  = max(0.0, rgb.g - rb_px);
+	float scr_excess = max(0.08, scr.g - rb_scr);
+
+	/* Normalized green-screen membership: 0 = foreground, 1 = screen */
+	float screen_ratio = px_excess / scr_excess;
+	return saturate(1.0 - screen_ratio);
+}
+
+float eval_dual_matte(float2 uv, float3 rgb)
+{
+	float3 scr = get_screen_reference(uv);
+	float raw_fg = compute_raw_fg(rgb, scr, matte_params.x);
+
+	float clip_b = matte_params.y;
+	float clip_w = max(clip_b + 0.02, matte_params.z);
+	float gamma  = matte_params.w;
+
+	/* Soft Edge Matte (preserves fine hair strands & motion blur) */
+	float edge_m = smoothstep(clip_b, clip_w, raw_fg);
+	edge_m = pow(saturate(edge_m), gamma);
+
+	/* Tightened Core Matte (locks solid interior with zero pinholes) */
+	float core_lo = saturate(clip_b + core_params.x * 0.35);
+	float core_hi = max(core_lo + 0.03,
+			    saturate(clip_w - core_params.y * 0.35));
+	float core_m = smoothstep(core_lo, core_hi, raw_fg);
+
+	return saturate(max(edge_m, core_m));
+}
+
+/*
+ * Stage 4: Broadcast Ultimatte/Keylight Despill with Luminance Restoration
+ */
+float3 apply_despill(float3 rgb)
+{
+	float strength = despill_params.x;
+	float balance  = despill_params.y;
+	float luma_res = despill_params.z;
+
+	float limit = lerp(rgb.b, rgb.r, balance);
+	float spill = max(0.0, rgb.g - limit);
+	float removed = spill * strength;
+
+	float3 out_rgb = rgb;
+	out_rgb.g = max(0.0, rgb.g - removed);
+
+	/*
+	 * Restore perceived luminance lost from green clamping into R & B
+	 * (warm bias preserves natural skin tones & hair highlights)
+	 */
+	float luma_loss = 0.7152 * removed * luma_res;
+	out_rgb.r = saturate(out_rgb.r + luma_loss * 0.56);
+	out_rgb.b = saturate(out_rgb.b + luma_loss * 0.44);
+
+	return saturate(out_rgb);
+}
+
+float4 PSStudioKey(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float chroma_smooth = webcam_params.x;
+	float edge_defringe = webcam_params.y;
+	float alpha_feather = webcam_params.z;
+
+	/* Stage 1: Luma-guided chroma reconstruction */
+	float3 rgb = sample_reconstructed_rgb(uv, chroma_smooth);
+
+	/* Stage 2 & 3: Dual-Matte IBK key */
+	float alpha = eval_dual_matte(uv, rgb);
+
+	/* Sub-pixel edge anti-aliasing & inward neighbor lookup */
+	float2 d = texel_size * max(1.0, alpha_feather);
+	float3 c_r = sample_reconstructed_rgb(uv + float2( d.x, 0.0), chroma_smooth * 0.5);
+	float3 c_l = sample_reconstructed_rgb(uv + float2(-d.x, 0.0), chroma_smooth * 0.5);
+	float3 c_d = sample_reconstructed_rgb(uv + float2(0.0,  d.y), chroma_smooth * 0.5);
+	float3 c_u = sample_reconstructed_rgb(uv + float2(0.0, -d.y), chroma_smooth * 0.5);
+
+	float a_r = eval_dual_matte(uv + float2( d.x, 0.0), c_r);
+	float a_l = eval_dual_matte(uv + float2(-d.x, 0.0), c_l);
+	float a_d = eval_dual_matte(uv + float2(0.0,  d.y), c_d);
+	float a_u = eval_dual_matte(uv + float2(0.0, -d.y), c_u);
+
+	float alpha_avg = (alpha * 2.0 + a_r + a_l + a_d + a_u) / 6.0;
+	if (alpha_feather > 0.01) {
+		float feather_mix = saturate(alpha_feather * 0.35);
+		alpha = lerp(alpha, alpha_avg, feather_mix);
+	}
+
+	/* Stage 4: Broadcast Despill */
+	float3 fg = apply_despill(rgb);
+
+	/* Stage 5: Edge Color Replacement / Fringe Suppression */
+	if (edge_defringe > 0.01 && alpha > 0.01 && alpha < 0.96) {
+		float3 best_c = fg;
+		float best_a = alpha;
+		if (a_r > best_a) { best_a = a_r; best_c = apply_despill(c_r); }
+		if (a_l > best_a) { best_a = a_l; best_c = apply_despill(c_l); }
+		if (a_d > best_a) { best_a = a_d; best_c = apply_despill(c_d); }
+		if (a_u > best_a) { best_a = a_u; best_c = apply_despill(c_u); }
+
+		float pull = saturate((1.0 - alpha) * edge_defringe * 1.15);
+		fg = lerp(fg, best_c, pull);
+	}
+
+	/* Stage 6: Real-Time Background Light Wrap */
+	if (flags.z > 0.5 && wrap_params.x > 0.001 && alpha > 0.01) {
+		float2 wr = texel_size * wrap_params.y;
+		float3 bg_c = bg_image.Sample(textureSampler, uv).rgb;
+		bg_c += bg_image.Sample(textureSampler, uv + float2( wr.x,  wr.y)).rgb;
+		bg_c += bg_image.Sample(textureSampler, uv + float2(-wr.x,  wr.y)).rgb;
+		bg_c += bg_image.Sample(textureSampler, uv + float2( wr.x, -wr.y)).rgb;
+		bg_c += bg_image.Sample(textureSampler, uv + float2(-wr.x, -wr.y)).rgb;
+		bg_c *= 0.2;
+
+		/* Wider alpha blur detects silhouette proximity for ambient wrap */
+		float wa_r = eval_dual_matte(uv + float2( wr.x, 0.0), image.Sample(textureSampler, uv + float2( wr.x, 0.0)).rgb);
+		float wa_l = eval_dual_matte(uv + float2(-wr.x, 0.0), image.Sample(textureSampler, uv + float2(-wr.x, 0.0)).rgb);
+		float wa_d = eval_dual_matte(uv + float2(0.0,  wr.y), image.Sample(textureSampler, uv + float2(0.0,  wr.y)).rgb);
+		float wa_u = eval_dual_matte(uv + float2(0.0, -wr.y), image.Sample(textureSampler, uv + float2(0.0, -wr.y)).rgb);
+		float alpha_wide = (alpha + wa_r + wa_l + wa_d + wa_u) * 0.2;
+
+		float edge_band = saturate((1.0 - alpha_wide) * alpha * 2.2);
+		float wrap_amt = edge_band * wrap_params.x * 0.65;
+
+		/* Soft screen blend wraps natural ambient background light */
+		float3 wrapped = 1.0 - (1.0 - fg) * (1.0 - bg_c * wrap_amt);
+		fg = lerp(fg, wrapped, saturate(wrap_amt * 1.4));
+	}
+
+	/* Stage 7: Diagnostic / Output Modes */
+	if (view_mode == 1) {
+		return float4(alpha, alpha, alpha, 1.0);
+	}
+	if (view_mode == 2) {
+		/* Ultimatte Status Overlay: Red = Solid Core, Blue = Soft Edge, Green = Screen */
+		float3 status_col;
+		if (alpha >= 0.98)
+			status_col = float3(0.92, 0.18, 0.18);
+		else if (alpha <= 0.02)
+			status_col = float3(0.10, 0.65, 0.20);
+		else
+			status_col = lerp(float3(0.10, 0.35, 0.95), float3(0.95, 0.85, 0.15), alpha);
+		return float4(status_col, 1.0);
+	}
+	if (view_mode == 3) {
+		return float4(fg, 1.0);
+	}
+
+	return float4(fg, alpha);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSStudioKey(v_in);
+	}
+}
