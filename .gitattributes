@@ -1,6 +1,7 @@
 * text=auto eol=lf
 *.sh text eol=lf
 *.command text eol=lf
+postinstall text eol=lf
 *.c text eol=lf
 *.h text eol=lf
 *.effect text eol=lf

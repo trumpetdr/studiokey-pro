@@ -1,6 +1,27 @@
 #include <obs-module.h>
 
-OBS_DECLARE_MODULE()
+/*
+ * Declare OBS module explicitly with API version 30.0.0 so a single binary
+ * loads cleanly on OBS Studio 30, 31, 32, and 33+ (we only use core libobs
+ * C APIs that have been ABI-stable since OBS 28).
+ */
+static obs_module_t *obs_module_pointer = NULL;
+
+MODULE_EXPORT void obs_module_set_pointer(obs_module_t *module)
+{
+	obs_module_pointer = module;
+}
+
+obs_module_t *obs_current_module(void)
+{
+	return obs_module_pointer;
+}
+
+MODULE_EXPORT uint32_t obs_module_ver(void)
+{
+	return MAKE_SEMANTIC_VERSION(30, 0, 0);
+}
+
 OBS_MODULE_USE_DEFAULT_LOCALE("studiokey-pro", "en-US")
 
 extern struct obs_source_info studiokey_filter_info;

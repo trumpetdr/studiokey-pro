@@ -1,0 +1,24 @@
+#!/bin/bash
+set -euo pipefail
+
+# Strip any macOS Gatekeeper quarantine attributes
+SYS_PLUGIN="/Library/Application Support/obs-studio/plugins/studiokey-pro.plugin"
+if [ -d "$SYS_PLUGIN" ]; then
+    xattr -cr "$SYS_PLUGIN" 2>/dev/null || true
+    codesign --force --deep --sign - "$SYS_PLUGIN" 2>/dev/null || true
+fi
+
+# Also install directly into the logged-in user's OBS plugins folder (OBS 28-33 primary path!)
+CONSOLE_USER="$(stat -f '%Su' /dev/console 2>/dev/null || echo "${USER:-}")"
+if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ]; then
+    USER_HOME="$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}' || echo "/Users/$CONSOLE_USER")"
+    USER_PLUGINS="$USER_HOME/Library/Application Support/obs-studio/plugins"
+    mkdir -p "$USER_PLUGINS"
+    rm -rf "$USER_PLUGINS/studiokey-pro.plugin"
+    cp -R "$SYS_PLUGIN" "$USER_PLUGINS/studiokey-pro.plugin"
+    chown -R "$CONSOLE_USER:staff" "$USER_PLUGINS/studiokey-pro.plugin"
+    xattr -cr "$USER_PLUGINS/studiokey-pro.plugin" 2>/dev/null || true
+    codesign --force --deep --sign - "$USER_PLUGINS/studiokey-pro.plugin" 2>/dev/null || true
+fi
+
+exit 0

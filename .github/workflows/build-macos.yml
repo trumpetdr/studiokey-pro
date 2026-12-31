@@ -22,7 +22,7 @@ jobs:
 
       - name: Compile, Verify & Package studiokey-pro.plugin
         run: |
-          chmod +x build-and-install-mac.sh Uninstall-StudioKey-Pro.command
+          chmod +x build-and-install-mac.sh Uninstall-StudioKey-Pro.command cmake/macos/postinstall
           ./build-and-install-mac.sh
 
           BIN="$HOME/Library/Application Support/obs-studio/plugins/studiokey-pro.plugin/Contents/MacOS/studiokey-pro"
@@ -31,16 +31,26 @@ jobs:
           echo "=== Verifying linked frameworks ==="
           otool -L "$BIN"
           echo "=== Verifying OBS module symbols ==="
-          nm -gU "$BIN" | grep -E "obs_module_load|obs_module_unload|obs_module_ver"
+          nm -gU "$BIN" | grep -E "obs_module_load|obs_module_unload|obs_module_ver|obs_module_set_pointer"
 
-          mkdir -p dist/pkgroot/Library/Application\ Support/obs-studio/plugins
+          mkdir -p "dist/pkgroot/Library/Application Support/obs-studio/plugins"
           cp -R "$HOME/Library/Application Support/obs-studio/plugins/studiokey-pro.plugin" \
                 "dist/pkgroot/Library/Application Support/obs-studio/plugins/"
 
+          # Generate non-relocatable component plist so macOS Installer never moves the bundle
+          pkgbuild --analyze --root dist/pkgroot dist/components.plist
+          /usr/libexec/PlistBuddy -c "Set :0:BundleIsRelocatable false" dist/components.plist || true
+
+          mkdir -p dist/pkgscripts
+          cp cmake/macos/postinstall dist/pkgscripts/postinstall
+          chmod +x dist/pkgscripts/postinstall
+
           pkgbuild \
             --root dist/pkgroot \
+            --component-plist dist/components.plist \
+            --scripts dist/pkgscripts \
             --identifier com.studiokey.pro.obs \
-            --version 1.0.0 \
+            --version 1.0.1 \
             --install-location / \
             "dist/Install StudioKey Pro.pkg"
 
@@ -71,9 +81,7 @@ jobs:
 
             **Download `StudioKey-Pro-macOS-AppleSilicon.zip` below.**
 
-            Inside you'll find:
-            - **`Install StudioKey Pro.pkg`** — Double-click installer
-            - **`Uninstall StudioKey Pro.command`** — Double-click to remove completely at any time
-            - **`Quick Start.txt`** — 30-second setup guide
-
-            Your existing OBS filters are never touched (just hide your old Chroma Key filter with the eye icon while testing).
+            Fixes in v1.0.1:
+            - Installs into BOTH `~/Library/Application Support/obs-studio/plugins/` (OBS User Library) and `/Library/Application Support/obs-studio/plugins/`
+            - Automatically strips macOS quarantine attributes & ad-hoc signs cleanly via postinstall
+            - Compatible across **OBS Studio 30, 31, 32, and 33+**
