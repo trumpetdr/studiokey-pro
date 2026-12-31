@@ -92,7 +92,6 @@ struct studiokey_data {
 	gs_eparam_t *ep_webcam_params;
 	gs_eparam_t *ep_despill_params;
 	gs_eparam_t *ep_wrap_params;
-	gs_eparam_t *ep_view_mode;
 
 	/* Hardware UVC camera controller (no Logi Tune required) */
 	studiokey_uvc_t *uvc;
@@ -415,8 +414,22 @@ static void *studiokey_create(obs_data_t *settings, obs_source_t *source)
 	obs_enter_graphics();
 
 	if (effect_path) {
-		ctx->effect = gs_effect_create_from_file(effect_path, NULL);
+		char *err_str = NULL;
+		ctx->effect = gs_effect_create_from_file(effect_path, &err_str);
+		if (!ctx->effect) {
+			blog(LOG_ERROR,
+			     "[StudioKey Pro] Shader compile failed (%s): %s",
+			     effect_path, err_str ? err_str : "unknown error");
+			snprintf(ctx->status_msg, sizeof(ctx->status_msg),
+				 "Shader error: %s",
+				 err_str ? err_str : "failed to compile");
+		}
+		bfree(err_str);
 		bfree(effect_path);
+	} else {
+		blog(LOG_ERROR, "[StudioKey Pro] studiokey.effect not found!");
+		snprintf(ctx->status_msg, sizeof(ctx->status_msg),
+			 "Error: studiokey.effect missing from plugin bundle.");
 	}
 
 	if (ctx->effect) {
@@ -452,8 +465,6 @@ static void *studiokey_create(obs_data_t *settings, obs_source_t *source)
 			gs_effect_get_param_by_name(ctx->effect, "despill_params");
 		ctx->ep_wrap_params =
 			gs_effect_get_param_by_name(ctx->effect, "wrap_params");
-		ctx->ep_view_mode =
-			gs_effect_get_param_by_name(ctx->effect, "view_mode");
 	} else {
 		blog(LOG_ERROR, "[StudioKey Pro] Failed to compile studiokey.effect");
 	}
@@ -513,13 +524,14 @@ static void studiokey_destroy(void *data)
 static void studiokey_get_defaults(obs_data_t *s)
 {
 	obs_data_set_default_int(s, S_CAMERA_PROFILE,
-				 STUDIOKEY_CAMERA_LOGITECH_BRIO_100);
+				 STUDIOKEY_CAMERA_LOGITECH_C920_BRIO);
 	obs_data_set_default_int(s, S_VIEW_MODE, 0);
 	obs_data_set_default_string(
 		s, S_STATUS_TEXT,
-		"Ready! Click 'AUTO' to lock camera hardware + build perfect key.");
+		"Ready! Click 'AUTO KEY' to analyze your green screen.");
 
-	obs_data_set_default_bool(s, S_CAM_LOCK_ENABLED, true);
+	/* OFF by default so we NEVER alter the user's camera settings unless they opt in */
+	obs_data_set_default_bool(s, S_CAM_LOCK_ENABLED, false);
 	obs_data_set_default_double(s, S_CAM_EXPOSURE, 0.50);
 	obs_data_set_default_int(s, S_CAM_WB_KELVIN, 4600);
 	obs_data_set_default_double(s, S_CAM_SHARPNESS, 0.20);
@@ -656,29 +668,43 @@ static obs_properties_t *studiokey_get_properties(void *data)
 		OBS_TEXT_DEFAULT);
 	obs_property_set_enabled(st, false);
 
-	/* === GROUP 1: LIVE CAMERA HARDWARE CONTROLS (NO LOGI TUNE NEEDED) === */
-	obs_properties_t *cam_grp = obs_properties_create();
-	obs_properties_add_bool(cam_grp, S_CAM_LOCK_ENABLED,
-				obs_module_text("CamLockEnabled"));
-	obs_properties_add_float_slider(cam_grp, S_CAM_EXPOSURE,
-					obs_module_text("CamExposure"),
-					0.0, 1.0, 0.01);
-	obs_properties_add_int_slider(cam_grp, S_CAM_WB_KELVIN,
-				      obs_module_text("CamWhiteBalance"),
-				      2800, 6500, 50);
-	obs_properties_add_float_slider(cam_grp, S_CAM_SHARPNESS,
-					obs_module_text("CamSharpness"),
-					0.0, 1.0, 0.01);
-	obs_properties_add_float_slider(cam_grp, S_CAM_GAIN,
-					obs_module_text("CamGain"),
-					0.0, 1.0, 0.01);
-	obs_properties_add_button(cam_grp, S_RESTORE_CAM_BTN,
-				  obs_module_text("RestoreCamButton"),
-				  on_restore_cam_clicked);
-	obs_properties_add_group(p, S_CAM_GROUP, obs_module_text("CamGroup"),
-				 OBS_GROUP_NORMAL, cam_grp);
+	/* === 4 ESSENTIAL SLIDERS (AUTO-SET, LIVE ADJUSTABLE) === */
+	obs_properties_add_float_slider(p, S_CLIP_BLACK,
+					obs_module_text("ClipBlack"),
+					0.0, 0.8, 0.005);
+	obs_properties_add_float_slider(p, S_CLIP_WHITE,
+					obs_module_text("ClipWhite"),
+					0.1, 1.0, 0.005);
+	obs_properties_add_float_slider(p, S_DESPILL_STRENGTH,
+					obs_module_text("DespillStrength"),
+					0.0, 1.5, 0.01);
+	obs_properties_add_float_slider(p, S_ALPHA_FEATHER,
+					obs_module_text("AlphaFeather"),
+					0.0, 2.5, 0.05);
 
-	/* === GROUP 2: REAL-TIME BACKGROUND LIGHT WRAP === */
+	obs_property_t *cam = obs_properties_add_list(
+		p, S_CAMERA_PROFILE, obs_module_text("CameraProfile"),
+		OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+	obs_property_list_add_int(cam, "Logitech C925e / C920 / C922 / Brio 4K",
+				  STUDIOKEY_CAMERA_LOGITECH_C920_BRIO);
+	obs_property_list_add_int(cam, "Logitech Brio 100 / 101 / 105",
+				  STUDIOKEY_CAMERA_LOGITECH_BRIO_100);
+	obs_property_list_add_int(cam, "Elgato Facecam / MK.2 / Pro",
+				  STUDIOKEY_CAMERA_ELGATO_FACECAM);
+	obs_property_list_add_int(cam, "DSLR / Mirrorless (Clean HDMI)",
+				  STUDIOKEY_CAMERA_DSLR_CLEAN_HDMI);
+	obs_property_list_add_int(cam, "Auto-Detect From Signal",
+				  STUDIOKEY_CAMERA_AUTO);
+
+	obs_property_t *vm = obs_properties_add_list(
+		p, S_VIEW_MODE, obs_module_text("ViewMode"),
+		OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+	obs_property_list_add_int(vm, "Final Composite (Broadcast Output)", 0);
+	obs_property_list_add_int(vm, "Alpha Matte (Black & White Check)", 1);
+	obs_property_list_add_int(vm, "Status Overlay (Red=Core / Blue=Edge / Green=Screen)", 2);
+	obs_property_list_add_int(vm, "Despill Only (No Alpha Cut)", 3);
+
+	/* === REAL-TIME BACKGROUND LIGHT WRAP === */
 	obs_properties_t *wrap_grp = obs_properties_create();
 	obs_property_t *bg = obs_properties_add_list(
 		wrap_grp, S_LIGHT_WRAP_SOURCE, obs_module_text("LightWrapSource"),
@@ -695,73 +721,30 @@ static obs_properties_t *studiokey_get_properties(void *data)
 	obs_properties_add_group(p, S_WRAP_GROUP, obs_module_text("WrapGroup"),
 				 OBS_GROUP_NORMAL, wrap_grp);
 
-	/* === GROUP 3: OPTIONAL FINE-TUNE (AUTO-SET BY AUTO BUTTON) === */
-	obs_properties_t *key_grp = obs_properties_create();
+	/* === OPTIONAL HARDWARE CAMERA CONTROL (OFF BY DEFAULT) === */
+	obs_properties_t *cam_grp = obs_properties_create();
+	obs_properties_add_float_slider(cam_grp, S_CAM_EXPOSURE,
+					obs_module_text("CamExposure"),
+					0.0, 1.0, 0.01);
+	obs_properties_add_int_slider(cam_grp, S_CAM_WB_KELVIN,
+				      obs_module_text("CamWhiteBalance"),
+				      2800, 6500, 50);
+	obs_properties_add_float_slider(cam_grp, S_CAM_SHARPNESS,
+					obs_module_text("CamSharpness"),
+					0.0, 1.0, 0.01);
+	obs_properties_add_float_slider(cam_grp, S_CAM_GAIN,
+					obs_module_text("CamGain"),
+					0.0, 1.0, 0.01);
+	obs_properties_add_button(cam_grp, S_RESTORE_CAM_BTN,
+				  obs_module_text("RestoreCamButton"),
+				  on_restore_cam_clicked);
+	obs_properties_add_group(p, S_CAM_LOCK_ENABLED,
+				 obs_module_text("CamGroup"),
+				 OBS_GROUP_CHECKABLE, cam_grp);
 
-	obs_property_t *cam = obs_properties_add_list(
-		key_grp, S_CAMERA_PROFILE, obs_module_text("CameraProfile"),
-		OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
-	obs_property_list_add_int(cam, "Logitech Brio 100 / 101 / 105 (MJPEG 1080p)",
-				  STUDIOKEY_CAMERA_LOGITECH_BRIO_100);
-	obs_property_list_add_int(cam, "Logitech C920 / C922 / Brio 4K",
-				  STUDIOKEY_CAMERA_LOGITECH_C920_BRIO);
-	obs_property_list_add_int(cam, "Elgato Facecam / MK.2 / Pro",
-				  STUDIOKEY_CAMERA_ELGATO_FACECAM);
-	obs_property_list_add_int(cam, "DSLR / Mirrorless (Clean HDMI)",
-				  STUDIOKEY_CAMERA_DSLR_CLEAN_HDMI);
-	obs_property_list_add_int(cam, "Auto-Detect From Signal",
-				  STUDIOKEY_CAMERA_AUTO);
-
-	obs_property_t *vm = obs_properties_add_list(
-		key_grp, S_VIEW_MODE, obs_module_text("ViewMode"),
-		OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
-	obs_property_list_add_int(vm, "Final Composite (Broadcast Output)", 0);
-	obs_property_list_add_int(vm, "Alpha Matte (Black & White Check)", 1);
-	obs_property_list_add_int(vm, "Status Overlay (Red=Core / Blue=Edge / Green=Screen)", 2);
-	obs_property_list_add_int(vm, "Despill Only (No Alpha Cut)", 3);
-
-	obs_properties_add_float_slider(key_grp, S_CLIP_BLACK,
-					obs_module_text("ClipBlack"),
-					0.0, 0.8, 0.005);
-	obs_properties_add_float_slider(key_grp, S_CLIP_WHITE,
-					obs_module_text("ClipWhite"),
-					0.1, 1.0, 0.005);
-	obs_properties_add_float_slider(key_grp, S_CORE_CHOKE,
-					obs_module_text("CoreChoke"),
-					0.0, 0.8, 0.01);
-	obs_properties_add_float_slider(key_grp, S_CORE_SOFTNESS,
-					obs_module_text("CoreSoftness"),
-					0.05, 1.0, 0.01);
-	obs_properties_add_float_slider(key_grp, S_EDGE_GAMMA,
-					obs_module_text("EdgeGamma"),
-					0.3, 2.5, 0.02);
-	obs_properties_add_float_slider(key_grp, S_SCREEN_BALANCE,
-					obs_module_text("ScreenBalance"),
-					0.0, 1.0, 0.01);
-	obs_properties_add_float_slider(key_grp, S_CHROMA_SMOOTH,
-					obs_module_text("ChromaSmooth"),
-					0.0, 1.0, 0.01);
-	obs_properties_add_float_slider(key_grp, S_EDGE_DEFRINGE,
-					obs_module_text("EdgeDefringe"),
-					0.0, 1.0, 0.01);
-	obs_properties_add_float_slider(key_grp, S_ALPHA_FEATHER,
-					obs_module_text("AlphaFeather"),
-					0.0, 2.5, 0.05);
-	obs_properties_add_float_slider(key_grp, S_DESPILL_STRENGTH,
-					obs_module_text("DespillStrength"),
-					0.0, 1.5, 0.01);
-	obs_properties_add_float_slider(key_grp, S_DESPILL_BALANCE,
-					obs_module_text("DespillBalance"),
-					0.0, 1.0, 0.01);
-	obs_properties_add_float_slider(key_grp, S_DESPILL_LUMA,
-					obs_module_text("DespillLumaRestore"),
-					0.0, 1.0, 0.01);
-	obs_properties_add_button(key_grp, S_CLEAR_PLATE_BTN,
+	obs_properties_add_button(p, S_CLEAR_PLATE_BTN,
 				  obs_module_text("ClearCleanPlateButton"),
 				  on_clear_plate_clicked);
-
-	obs_properties_add_group(p, S_KEY_GROUP, obs_module_text("KeyGroup"),
-				 OBS_GROUP_NORMAL, key_grp);
 
 	return p;
 }
@@ -952,7 +935,7 @@ static void studiokey_video_render(void *data, gs_effect_t *effect)
 		ctx->has_clean_plate ? 1.0f : 0.0f,
 		ctx->use_poly_model ? 1.0f : 0.0f,
 		use_wrap ? 1.0f : 0.0f,
-		0.0f,
+		(float)ctx->view_mode,
 	};
 	struct vec4 matte_params = {ctx->screen_balance, ctx->clip_black,
 				    ctx->clip_white, ctx->edge_gamma};
@@ -985,7 +968,6 @@ static void studiokey_video_render(void *data, gs_effect_t *effect)
 	gs_effect_set_vec4(ctx->ep_webcam_params, &webcam_params);
 	gs_effect_set_vec4(ctx->ep_despill_params, &despill_params);
 	gs_effect_set_vec4(ctx->ep_wrap_params, &wrap_params);
-	gs_effect_set_int(ctx->ep_view_mode, ctx->view_mode);
 
 	obs_source_process_filter_end(ctx->context, ctx->effect, 0, 0);
 }

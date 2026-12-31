@@ -14,7 +14,7 @@ uniform float2 poly_g1;
 uniform float4 poly_b0;
 uniform float2 poly_b1;
 
-/* x: has_clean_plate, y: use_poly_model, z: use_light_wrap */
+/* x: has_clean_plate, y: use_poly_model, z: use_light_wrap, w: view_mode */
 uniform float4 flags;
 /* x: screen_balance, y: clip_black, z: clip_white, w: edge_gamma */
 uniform float4 matte_params;
@@ -26,7 +26,6 @@ uniform float4 webcam_params;
 uniform float4 despill_params;
 /* x: light_wrap_strength, y: light_wrap_radius */
 uniform float4 wrap_params;
-uniform int view_mode;
 
 sampler_state textureSampler {
 	Filter   = Linear;
@@ -47,6 +46,13 @@ VertData VSDefault(VertData v_in)
 	return v_out;
 }
 
+float sk_smoothstep(float e0, float e1, float x)
+{
+	float denom = max(0.0001, e1 - e0);
+	float t = saturate((x - e0) / denom);
+	return t * t * (3.0 - 2.0 * t);
+}
+
 float3 rgb_to_ycbcr(float3 c)
 {
 	float y  =  0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
@@ -65,7 +71,7 @@ float3 ycbcr_to_rgb(float3 ycc)
 
 /*
  * Stage 1: Luma-Guided Bilateral Chroma Reconstruction
- * Compensates for Logitech Brio 100 / webcam MJPEG 4:2:0/4:2:2 chroma blocks
+ * Compensates for Logitech C925e / webcam MJPEG 4:2:0/4:2:2 chroma blocks
  * by smoothing Cb/Cr only across pixels that share the same crisp luma edge.
  */
 float3 sample_reconstructed_rgb(float2 uv, float strength)
@@ -138,7 +144,6 @@ float compute_raw_fg(float3 rgb, float3 scr, float balance)
 	float px_excess  = max(0.0, rgb.g - rb_px);
 	float scr_excess = max(0.08, scr.g - rb_scr);
 
-	/* Normalized green-screen membership: 0 = foreground, 1 = screen */
 	float screen_ratio = px_excess / scr_excess;
 	return saturate(1.0 - screen_ratio);
 }
@@ -153,14 +158,16 @@ float eval_dual_matte(float2 uv, float3 rgb)
 	float gamma  = matte_params.w;
 
 	/* Soft Edge Matte (preserves fine hair strands & motion blur) */
-	float edge_m = smoothstep(clip_b, clip_w, raw_fg);
-	edge_m = pow(saturate(edge_m), gamma);
+	float edge_m = sk_smoothstep(clip_b, clip_w, raw_fg);
+	edge_m = pow(max(0.0001, edge_m), gamma);
+	if (raw_fg <= clip_b)
+		edge_m = 0.0;
 
 	/* Tightened Core Matte (locks solid interior with zero pinholes) */
 	float core_lo = saturate(clip_b + core_params.x * 0.35);
 	float core_hi = max(core_lo + 0.03,
 			    saturate(clip_w - core_params.y * 0.35));
-	float core_m = smoothstep(core_lo, core_hi, raw_fg);
+	float core_m = sk_smoothstep(core_lo, core_hi, raw_fg);
 
 	return saturate(max(edge_m, core_m));
 }
@@ -181,10 +188,6 @@ float3 apply_despill(float3 rgb)
 	float3 out_rgb = rgb;
 	out_rgb.g = max(0.0, rgb.g - removed);
 
-	/*
-	 * Restore perceived luminance lost from green clamping into R & B
-	 * (warm bias preserves natural skin tones & hair highlights)
-	 */
 	float luma_loss = 0.7152 * removed * luma_res;
 	out_rgb.r = saturate(out_rgb.r + luma_loss * 0.56);
 	out_rgb.b = saturate(out_rgb.b + luma_loss * 0.44);
@@ -249,7 +252,6 @@ float4 PSStudioKey(VertData v_in) : TARGET
 		bg_c += bg_image.Sample(textureSampler, uv + float2(-wr.x, -wr.y)).rgb;
 		bg_c *= 0.2;
 
-		/* Wider alpha blur detects silhouette proximity for ambient wrap */
 		float wa_r = eval_dual_matte(uv + float2( wr.x, 0.0), image.Sample(textureSampler, uv + float2( wr.x, 0.0)).rgb);
 		float wa_l = eval_dual_matte(uv + float2(-wr.x, 0.0), image.Sample(textureSampler, uv + float2(-wr.x, 0.0)).rgb);
 		float wa_d = eval_dual_matte(uv + float2(0.0,  wr.y), image.Sample(textureSampler, uv + float2(0.0,  wr.y)).rgb);
@@ -259,17 +261,15 @@ float4 PSStudioKey(VertData v_in) : TARGET
 		float edge_band = saturate((1.0 - alpha_wide) * alpha * 2.2);
 		float wrap_amt = edge_band * wrap_params.x * 0.65;
 
-		/* Soft screen blend wraps natural ambient background light */
 		float3 wrapped = 1.0 - (1.0 - fg) * (1.0 - bg_c * wrap_amt);
 		fg = lerp(fg, wrapped, saturate(wrap_amt * 1.4));
 	}
 
-	/* Stage 7: Diagnostic / Output Modes */
-	if (view_mode == 1) {
+	/* Stage 7: Diagnostic / Output Modes (flags.w = view_mode) */
+	if (flags.w > 0.5 && flags.w < 1.5) {
 		return float4(alpha, alpha, alpha, 1.0);
 	}
-	if (view_mode == 2) {
-		/* Ultimatte Status Overlay: Red = Solid Core, Blue = Soft Edge, Green = Screen */
+	if (flags.w >= 1.5 && flags.w < 2.5) {
 		float3 status_col;
 		if (alpha >= 0.98)
 			status_col = float3(0.92, 0.18, 0.18);
@@ -279,11 +279,12 @@ float4 PSStudioKey(VertData v_in) : TARGET
 			status_col = lerp(float3(0.10, 0.35, 0.95), float3(0.95, 0.85, 0.15), alpha);
 		return float4(status_col, 1.0);
 	}
-	if (view_mode == 3) {
+	if (flags.w >= 2.5) {
 		return float4(fg, 1.0);
 	}
 
-	return float4(fg, alpha);
+	/* OBS expects premultiplied alpha output! */
+	return float4(fg * alpha, alpha);
 }
 
 technique Draw

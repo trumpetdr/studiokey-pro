@@ -50,7 +50,7 @@ jobs:
             --component-plist dist/components.plist \
             --scripts dist/pkgscripts \
             --identifier com.studiokey.pro.obs \
-            --version 1.0.1 \
+            --version 1.0.2 \
             --install-location / \
             "dist/Install StudioKey Pro.pkg"
 
