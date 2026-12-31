@@ -400,9 +400,12 @@ static void studiokey_update(void *data, obs_data_t *s)
 	ctx->light_wrap_radius =
 		(float)obs_data_get_double(s, S_LIGHT_WRAP_RADIUS);
 
-	const char *st = obs_data_get_string(s, S_STATUS_TEXT);
-	if (st && *st)
-		snprintf(ctx->status_msg, sizeof(ctx->status_msg), "%s", st);
+	/* Never overwrite a shader compile error message */
+	if (ctx->effect) {
+		const char *st = obs_data_get_string(s, S_STATUS_TEXT);
+		if (st && *st)
+			snprintf(ctx->status_msg, sizeof(ctx->status_msg), "%s", st);
+	}
 }
 
 static void *studiokey_create(obs_data_t *settings, obs_source_t *source)
@@ -537,15 +540,16 @@ static void studiokey_get_defaults(obs_data_t *s)
 	obs_data_set_default_double(s, S_CAM_SHARPNESS, 0.20);
 	obs_data_set_default_double(s, S_CAM_GAIN, 0.25);
 
-	obs_data_set_default_double(s, S_SCREEN_R, 0.08);
-	obs_data_set_default_double(s, S_SCREEN_G, 0.72);
-	obs_data_set_default_double(s, S_SCREEN_B, 0.14);
+	/* Realistic indoor webcam green-screen defaults (works immediately before AUTO KEY) */
+	obs_data_set_default_double(s, S_SCREEN_R, 0.14);
+	obs_data_set_default_double(s, S_SCREEN_G, 0.48);
+	obs_data_set_default_double(s, S_SCREEN_B, 0.16);
 	obs_data_set_default_double(s, S_SCREEN_BALANCE, 0.50);
-	obs_data_set_default_double(s, S_CLIP_BLACK, 0.14);
-	obs_data_set_default_double(s, S_CLIP_WHITE, 0.74);
-	obs_data_set_default_double(s, S_CORE_CHOKE, 0.24);
-	obs_data_set_default_double(s, S_CORE_SOFTNESS, 0.32);
-	obs_data_set_default_double(s, S_EDGE_GAMMA, 1.05);
+	obs_data_set_default_double(s, S_CLIP_BLACK, 0.28);
+	obs_data_set_default_double(s, S_CLIP_WHITE, 0.72);
+	obs_data_set_default_double(s, S_CORE_CHOKE, 0.20);
+	obs_data_set_default_double(s, S_CORE_SOFTNESS, 0.30);
+	obs_data_set_default_double(s, S_EDGE_GAMMA, 1.00);
 
 	obs_data_set_default_double(s, S_CHROMA_SMOOTH, 0.70);
 	obs_data_set_default_double(s, S_EDGE_DEFRINGE, 0.55);
@@ -569,21 +573,7 @@ static bool on_auto_key_clicked(obs_properties_t *props, obs_property_t *p,
 	UNUSED_PARAMETER(p);
 	struct studiokey_data *ctx = data;
 
-	/* Step 1: Automatically lock & optimize webcam hardware over USB UVC */
-	if (ctx->cam_lock_enabled) {
-		ensure_uvc_open(ctx);
-		if (ctx->uvc &&
-		    studiokey_uvc_auto_optimize_for_greenscreen(
-			    ctx->uvc, &ctx->uvc_state)) {
-			sync_uvc_state_to_settings(
-				ctx, &ctx->uvc_state,
-				"Camera locked! Analyzing green screen...");
-			/* Wait 10 frames (~330ms) for locked camera exposure/sharpness to settle */
-			ctx->settle_frames_remaining = 10;
-		}
-	}
-
-	/* Step 2: Queue automatic GPU frame analysis & keying */
+	/* NEVER touch USB camera hardware on AUTO KEY — analyze the live green screen only! */
 	ctx->pending_auto_analyze = true;
 	return false;
 }
@@ -594,18 +584,6 @@ static bool on_clean_plate_clicked(obs_properties_t *props, obs_property_t *p,
 	UNUSED_PARAMETER(props);
 	UNUSED_PARAMETER(p);
 	struct studiokey_data *ctx = data;
-
-	if (ctx->cam_lock_enabled) {
-		ensure_uvc_open(ctx);
-		if (ctx->uvc && ctx->uvc_state.auto_exposure) {
-			studiokey_uvc_auto_optimize_for_greenscreen(
-				ctx->uvc, &ctx->uvc_state);
-			sync_uvc_state_to_settings(
-				ctx, &ctx->uvc_state,
-				"Camera locked! Capturing clean plate...");
-			ctx->settle_frames_remaining = 10;
-		}
-	}
 
 	ctx->pending_clean_plate = true;
 	return false;
@@ -662,6 +640,10 @@ static obs_properties_t *studiokey_get_properties(void *data)
 	obs_properties_add_button(p, S_CLEAN_PLATE_BTN,
 				  obs_module_text("CaptureCleanPlateButton"),
 				  on_clean_plate_clicked);
+
+	obs_properties_add_button(p, S_RESTORE_CAM_BTN,
+				  obs_module_text("RestoreCamButton"),
+				  on_restore_cam_clicked);
 
 	obs_property_t *st = obs_properties_add_text(
 		p, S_STATUS_TEXT, obs_module_text("EngineStatus"),
@@ -735,9 +717,6 @@ static obs_properties_t *studiokey_get_properties(void *data)
 	obs_properties_add_float_slider(cam_grp, S_CAM_GAIN,
 					obs_module_text("CamGain"),
 					0.0, 1.0, 0.01);
-	obs_properties_add_button(cam_grp, S_RESTORE_CAM_BTN,
-				  obs_module_text("RestoreCamButton"),
-				  on_restore_cam_clicked);
 	obs_properties_add_group(p, S_CAM_LOCK_ENABLED,
 				 obs_module_text("CamGroup"),
 				 OBS_GROUP_CHECKABLE, cam_grp);
@@ -969,7 +948,12 @@ static void studiokey_video_render(void *data, gs_effect_t *effect)
 	gs_effect_set_vec4(ctx->ep_despill_params, &despill_params);
 	gs_effect_set_vec4(ctx->ep_wrap_params, &wrap_params);
 
+	gs_blend_state_push();
+	gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
+
 	obs_source_process_filter_end(ctx->context, ctx->effect, 0, 0);
+
+	gs_blend_state_pop();
 }
 
 struct obs_source_info studiokey_filter_info = {

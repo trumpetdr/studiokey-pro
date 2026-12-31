@@ -102,15 +102,15 @@ static inline bool is_green_candidate(float r, float g, float b,
 	float h, s, v;
 	rgb_to_hsv(r, g, b, &h, &s, &v);
 
-	/* Studio green screens sit between ~75 deg (yellow-green) and ~165 deg (cyan-green) */
-	if (h < 72.0f || h > 168.0f)
+	/* Studio green screens sit between ~65 deg (yellow-green) and ~175 deg (cyan-green) */
+	if (h < 65.0f || h > 175.0f)
 		return false;
-	if (s < 0.22f || v < 0.14f || v > 0.98f)
+	if (s < 0.14f || v < 0.08f || v > 0.99f)
 		return false;
 
 	float rb_max = maxf(r, b);
 	float excess = g - rb_max;
-	if (excess < 0.06f)
+	if (excess < 0.035f)
 		return false;
 
 	if (out_green_excess)
@@ -181,15 +181,15 @@ void studiokey_analyze_frame(const uint8_t *rgba, uint32_t width,
 		(float)(100.0 * green_samples / maxf((float)total_samples, 1.0f));
 
 	if (green_samples < 30.0) {
-		/* Fallback defaults if no green screen was visible */
-		out->screen_r = 0.08f;
-		out->screen_g = 0.72f;
-		out->screen_b = 0.14f;
+		/* Realistic indoor studio webcam defaults */
+		out->screen_r = 0.14f;
+		out->screen_g = 0.48f;
+		out->screen_b = 0.16f;
 		out->screen_balance = 0.5f;
-		out->clip_black = 0.12f;
+		out->clip_black = 0.28f;
 		out->clip_white = 0.72f;
-		out->core_choke = 0.25f;
-		out->core_softness = 0.35f;
+		out->core_choke = 0.20f;
+		out->core_softness = 0.30f;
 		out->edge_gamma = 1.0f;
 		out->chroma_smooth = 0.55f;
 		out->edge_defringe = 0.45f;
@@ -362,23 +362,23 @@ void studiokey_analyze_frame(const uint8_t *rgba, uint32_t width,
 
 	/*
 	 * Compute normalized matte clips:
-	 * Higher noise or lower lighting evenness requires a slightly tighter
-	 * clip_black to suppress background chatter, while keeping clip_white
-	 * generous so fine hair stays soft and natural.
+	 * With a real webcam green screen, background pixels have raw_fg in ~0.00..0.28.
+	 * Setting clip_black slightly above the measured noise + unevenness margin
+	 * ensures 100% clean transparent background immediately on AUTO KEY.
 	 */
-	float noise_margin = clampf((noise_rms / screen_ref) * 1.9f, 0.04f, 0.28f);
-	float uneven_margin = clampf(luma_std * 0.55f, 0.0f, 0.16f);
+	float noise_margin = clampf((noise_rms / screen_ref) * 2.4f, 0.10f, 0.32f);
+	float uneven_margin = clampf(luma_std * 0.75f, 0.0f, 0.20f);
 
 	/* If we have a 2D polynomial model or clean plate, uneven lighting is already compensated */
 	if (out->has_poly_model)
-		uneven_margin *= 0.35f;
+		uneven_margin *= 0.45f;
 	if (is_clean_plate_only)
-		uneven_margin *= 0.15f;
+		uneven_margin *= 0.20f;
 
-	out->clip_black = clampf(0.08f + noise_margin + uneven_margin, 0.08f, 0.38f);
-	out->clip_white = clampf(0.76f - noise_margin * 0.45f, 0.52f, 0.86f);
-	if (out->clip_white < out->clip_black + 0.22f)
-		out->clip_white = clampf(out->clip_black + 0.22f, 0.35f, 0.92f);
+	out->clip_black = clampf(0.18f + noise_margin + uneven_margin, 0.20f, 0.48f);
+	out->clip_white = clampf(0.76f - noise_margin * 0.30f, 0.58f, 0.86f);
+	if (out->clip_white < out->clip_black + 0.18f)
+		out->clip_white = clampf(out->clip_black + 0.18f, 0.45f, 0.92f);
 
 	out->core_choke = clampf(0.20f + noise_margin * 0.4f, 0.15f, 0.45f);
 	out->core_softness = 0.32f;

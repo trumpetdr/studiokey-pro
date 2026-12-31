@@ -417,16 +417,27 @@ bool studiokey_uvc_restore_auto(studiokey_uvc_t *uvc,
 	if (!uvc || !uvc->dev)
 		return false;
 
-	/* Restore Aperture Priority Auto Exposure (0x08) & Auto White Balance */
+	/* Restore Aperture Priority Auto Exposure (0x08), AE Priority, & Auto White Balance */
 	uvc_set_u8(uvc, uvc->ct_unit_id, UVC_CT_AE_MODE_CONTROL, 8);
+	uvc_set_u8(uvc, uvc->ct_unit_id, UVC_CT_AE_PRIORITY_CONTROL, 1);
 	uvc_set_u8(uvc, uvc->pu_unit_id, UVC_PU_WB_TEMP_AUTO_CONTROL, 1);
 
-	/* Restore default sharpness if supported */
-	uint16_t def_sharp = 128;
+	/* Restore factory defaults for sharpness, gain, and backlight comp if supported */
+	uint16_t def_val = 0;
 	if (uvc_get_u16(uvc, UVC_GET_DEF, uvc->pu_unit_id,
-			UVC_PU_SHARPNESS_CONTROL, &def_sharp)) {
+			UVC_PU_SHARPNESS_CONTROL, &def_val)) {
 		uvc_set_u16(uvc, uvc->pu_unit_id, UVC_PU_SHARPNESS_CONTROL,
-			    def_sharp);
+			    def_val);
+	}
+	if (uvc_get_u16(uvc, UVC_GET_DEF, uvc->pu_unit_id,
+			UVC_PU_GAIN_CONTROL, &def_val)) {
+		uvc_set_u16(uvc, uvc->pu_unit_id, UVC_PU_GAIN_CONTROL,
+			    def_val);
+	}
+	if (uvc_get_u16(uvc, UVC_GET_DEF, uvc->pu_unit_id,
+			UVC_PU_BACKLIGHT_COMP_CONTROL, &def_val)) {
+		uvc_set_u16(uvc, uvc->pu_unit_id,
+			    UVC_PU_BACKLIGHT_COMP_CONTROL, def_val);
 	}
 
 	return studiokey_uvc_read_state(uvc, out_state);

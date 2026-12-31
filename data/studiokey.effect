@@ -208,12 +208,12 @@ float4 PSStudioKey(VertData v_in) : TARGET
 	/* Stage 2 & 3: Dual-Matte IBK key */
 	float alpha = eval_dual_matte(uv, rgb);
 
-	/* Sub-pixel edge anti-aliasing & inward neighbor lookup */
+	/* Sub-pixel edge anti-aliasing & inward neighbor lookup (single-tap for locked 60fps) */
 	float2 d = texel_size * max(1.0, alpha_feather);
-	float3 c_r = sample_reconstructed_rgb(uv + float2( d.x, 0.0), chroma_smooth * 0.5);
-	float3 c_l = sample_reconstructed_rgb(uv + float2(-d.x, 0.0), chroma_smooth * 0.5);
-	float3 c_d = sample_reconstructed_rgb(uv + float2(0.0,  d.y), chroma_smooth * 0.5);
-	float3 c_u = sample_reconstructed_rgb(uv + float2(0.0, -d.y), chroma_smooth * 0.5);
+	float3 c_r = image.Sample(textureSampler, uv + float2( d.x, 0.0)).rgb;
+	float3 c_l = image.Sample(textureSampler, uv + float2(-d.x, 0.0)).rgb;
+	float3 c_d = image.Sample(textureSampler, uv + float2(0.0,  d.y)).rgb;
+	float3 c_u = image.Sample(textureSampler, uv + float2(0.0, -d.y)).rgb;
 
 	float a_r = eval_dual_matte(uv + float2( d.x, 0.0), c_r);
 	float a_l = eval_dual_matte(uv + float2(-d.x, 0.0), c_l);
